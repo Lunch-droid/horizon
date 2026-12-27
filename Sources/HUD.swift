@@ -1,20 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// The small notes at the top of the screen: "break in 10 s" and "sit up straight".
+/// The small notes at the top of the screen: "look away in 10 s" and "sit up straight".
 @MainActor
 final class HUD {
     private unowned let engine: Engine
     private var headsUp: NSPanel?
+    private var headsUpRest: Rest?
     private var posture: NSPanel?
     private var postureTimer: Timer?
 
     init(engine: Engine) { self.engine = engine }
 
-    func showHeadsUp() {
-        guard headsUp == nil else { return }
-        hidePosture()
-        headsUp = present(HeadsUpView(engine: engine), clickable: true)
+    func showHeadsUp(_ rest: Rest) {
+        guard headsUp == nil || headsUpRest != rest else { return }
+        hideAll()
+        headsUpRest = rest
+        headsUp = present(HeadsUpView(engine: engine, rest: rest), clickable: true)
     }
 
     func showPosture() {
@@ -66,14 +68,15 @@ final class HUD {
 
 private struct HeadsUpView: View {
     let engine: Engine
+    let rest: Rest
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "sun.horizon.fill").foregroundStyle(Color.sun)
-            Text("Look away in \(Int((engine.secondsLeft ?? 0).rounded(.up))) s")
+            Image(systemName: rest == .eyes ? "sun.horizon.fill" : "figure.walk").foregroundStyle(Color.sun)
+            Text("\(rest == .eyes ? "Look away" : "Walk") in \(Int((engine.secondsLeft(rest) ?? 0).rounded(.up))) s")
                 .monospacedDigit()
-                .frame(minWidth: 116, alignment: .leading)
-            Button("Snooze 5 min") { engine.snoozeBreak() }
-            Button("Skip") { engine.skipBreak() }
+                .frame(minWidth: rest == .eyes ? 116 : 84, alignment: .leading)
+            Button("Snooze 5 min") { engine.snooze(rest) }
+            Button("Skip") { engine.skip(rest) }
         }
         .controlSize(.small)
         .buttonStyle(.bordered)

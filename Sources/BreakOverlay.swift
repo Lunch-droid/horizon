@@ -18,7 +18,7 @@ final class BreakOverlay {
     init(engine: Engine) { self.engine = engine }
 
     func show() {
-        guard windows.isEmpty else { return }
+        guard windows.isEmpty, let rest = engine.current else { return }
         let start = Date()
         for screen in NSScreen.screens {
             let window = Window(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -28,12 +28,20 @@ final class BreakOverlay {
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
             window.animationBehavior = .none
-            window.backgroundColor = .black
-            window.contentView = NSHostingView(rootView: BreakView(engine: engine).ignoresSafeArea())
+            switch rest {
+            case .eyes:
+                window.backgroundColor = .black
+                window.contentView = NSHostingView(rootView: LookAwayView(engine: engine).ignoresSafeArea())
+            case .walk:
+                window.isOpaque = false
+                window.backgroundColor = .clear
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.contentView = NSHostingView(rootView: WalkView(engine: engine).ignoresSafeArea())
+            }
             window.setFrame(screen.frame, display: true)
             window.onEscape = { [weak self] in
                 // An Esc in the first second was probably meant for the app underneath.
-                if Date().timeIntervalSince(start) > 1 { self?.engine.skipBreak() }
+                if Date().timeIntervalSince(start) > 1 { self?.engine.skip(rest) }
             }
             window.alphaValue = 0
             window.orderFrontRegardless()
@@ -59,7 +67,7 @@ final class BreakOverlay {
     }
 }
 
-struct BreakView: View {
+struct LookAwayView: View {
     let engine: Engine
     // Kept so the last frame doesn't jump while the window fades out.
     @State private var span: (start: Date, end: Date)?
@@ -73,9 +81,7 @@ struct BreakView: View {
                 VStack(spacing: 14) {
                     Text("Look into the distance")
                         .font(.system(size: 46, weight: .semibold))
-                    Text(engine.settings.eyesSound.isEmpty
-                         ? "Rest your eyes on something at least 6 metres (20 feet) away."
-                         : "Rest your eyes on something at least 6 metres (20 feet) away.\nA sound will tell you when to come back.")
+                    Text(advice)
                         .font(.system(size: 18))
                         .lineSpacing(5)
                         .foregroundStyle(.white.opacity(0.8))
@@ -90,8 +96,8 @@ struct BreakView: View {
                 .frame(maxHeight: .infinity, alignment: .bottom)
 
                 HStack(spacing: 12) {
-                    Button("Snooze 5 min") { engine.snoozeBreak() }
-                    Button("Skip  (esc)") { engine.skipBreak() }
+                    Button("Snooze 5 min") { engine.snooze(.eyes) }
+                    Button("Skip  (esc)") { engine.skip(.eyes) }
                 }
                 .buttonStyle(GlassPill())
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -100,6 +106,97 @@ struct BreakView: View {
         }
         .foregroundStyle(.white)
         .onAppear { if let s = engine.breakStart, let e = engine.breakEnd { span = (s, e) } }
+    }
+
+    private var advice: String {
+        let look = "Rest your eyes on something at least 6 metres (20 feet) away."
+        return engine.settings.eyesSound.isEmpty ? look : look + "\nA sound will tell you when to come back."
+    }
+}
+
+/// Frosted glass over the desktop, so it can't be mistaken for the sunset of an eye break.
+/// It stays up until the user answers it.
+struct WalkView: View {
+    let engine: Engine
+    // Kept so the last frame doesn't jump while the window fades out.
+    @State private var span: (start: Date, end: Date)?
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 4)) { timeline in
+            let total = span.map { $0.end.timeIntervalSince($0.start) } ?? 1
+            let left = span.map { max(0, $0.end.timeIntervalSince(timeline.date)) } ?? total
+            let back = left <= total / 2
+            VStack(spacing: 0) {
+                ZStack {
+                    Circle().stroke(.white.opacity(0.15), lineWidth: 6)
+                    Circle().trim(from: 0, to: left > 0 ? left / total : 1)
+                        .stroke(Color.sun, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: left > 0 ? "figure.walk" : "checkmark")
+                        .font(.system(size: 52, weight: .medium))
+                }
+                .frame(width: 128, height: 128)
+                .accessibilityHidden(true)
+
+                Text(left > 0 ? "Go for a walk" : "Welcome back")
+                    .font(.system(size: 36, weight: .semibold))
+                    .padding(.top, 26)
+                Text(left > 0 ? "Get up and move around. An easy pace is enough." : "Your walk is done. Continue when you're ready.")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding(.top, 8)
+                Text(clock(left))
+                    .font(.system(size: 26, weight: .medium).monospacedDigit())
+                    .opacity(left > 0 ? 1 : 0)
+                    .padding(.top, 18)
+
+                HStack(spacing: 12) {
+                    if left > 0 { Button("Snooze 5 min") { engine.snooze(.walk) } }
+                    Button(back ? "I'm back  (esc)" : "Skip  (esc)") { engine.skip(.walk) }
+                }
+                .buttonStyle(GlassPill())
+                .padding(.top, 26)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.vertical, 44)
+            .frame(width: 480)
+            .modifier(GlassPane())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background { ZStack { DesktopBlur(); Color.black.opacity(0.22) } }
+        .foregroundStyle(.white)
+        .onAppear { if let s = engine.breakStart, let e = engine.breakEnd { span = (s, e) } }
+    }
+
+    private func clock(_ left: TimeInterval) -> String {
+        let s = Int(left.rounded(.up))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// Blurs whatever is on the screen behind the window.
+private struct DesktopBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+/// Liquid Glass where macOS has it, a frosted material before that.
+private struct GlassPane: ViewModifier {
+    private let shape = RoundedRectangle(cornerRadius: 36, style: .continuous)
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.2)))
+        }
     }
 }
 
