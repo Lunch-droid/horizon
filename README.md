@@ -56,11 +56,12 @@ Horizon lives in the menu bar as a small sunset with the minutes left. Click it 
 - Turn on **Open at login** to start it with your Mac.
 - With **Hold during calls** on, breaks wait and the posture sound stays silent while any app uses your microphone.
 - Press **Esc** to skip a break. At least half a walk counts as taken.
-- Locking your Mac restarts the eye and posture timers.
+- Step away and Horizon notices. After 2 minutes without the keyboard or mouse the timers pause, and after 5 they start afresh when you return. Calls, dictation and video don't count as being away.
+- Locking your Mac or letting the screen sleep pauses the timers, and restarts the eye and posture timers after a minute.
 
 ## Privacy
 
-Horizon never goes online and collects nothing. Your settings and today's screen health are stored only on your Mac. For calls, it checks whether the microphone is in use but never listens.
+Horizon never goes online and collects nothing. Your settings and today's screen health are stored only on your Mac. For calls, it checks whether the microphone is in use but never listens. To notice when you step away, it checks how long ago the keyboard or mouse was used, never what you typed, and whether an app is keeping the screen on.
 
 ## Uninstall
 

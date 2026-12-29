@@ -11,6 +11,11 @@ final class Engine {
 
     static let snooze: TimeInterval = 5   // minutes
 
+    // Hands off the Mac for this many seconds: first the timers pause, later they start afresh.
+    // Not sped up by --fast, or every test run would pause as soon as you let go of the mouse.
+    private static let idlePause: TimeInterval = 2 * 60
+    private static let idleReset: TimeInterval = 5 * 60
+
     var settings: Settings { didSet { settingsChanged(from: oldValue) } }
 
     private(set) var now = Date()
@@ -33,7 +38,14 @@ final class Engine {
     @ObservationIgnored private var leftAtPause: [Rest: TimeInterval] = [:]
     @ObservationIgnored private var asleep = false
     @ObservationIgnored private var locked = false
-    @ObservationIgnored private var awaySince: Date?
+    @ObservationIgnored private var idle = false
+    @ObservationIgnored private var lastActive = Date()
+    @ObservationIgnored private var lastLook = Date.distantPast   // for a call or video
+    @ObservationIgnored private var screenOffSince: Date?   // locked or asleep
+    @ObservationIgnored private var awayFrom = Date()      // when the Mac was last used before that
+    private var frozenAt: Date?                            // the timers stand still while you are away
+    @ObservationIgnored var idleTime: () -> TimeInterval = { Presence.idleTime }   // replaced in tests
+    @ObservationIgnored var isEngaged: () -> Bool = { Presence.isEngaged }
     @ObservationIgnored private var uncountedSeconds: TimeInterval = 0
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var activity: NSObjectProtocol?
@@ -68,6 +80,7 @@ final class Engine {
     // MARK: Actions
 
     func startNow(_ rest: Rest) {
+        checkIdle()
         if pause != nil { resume() }
         begin(rest, askedFor: true)
     }
@@ -97,6 +110,7 @@ final class Engine {
     }
 
     func pause(_ pause: Pause) {
+        checkIdle()
         closeBreak()
         for rest in [Rest.eyes, .walk] { leftAtPause[rest] = next(rest).map { max(0, $0.timeIntervalSinceNow) } }
         self.pause = pause
@@ -135,7 +149,7 @@ final class Engine {
 
     func secondsLeft(_ rest: Rest) -> TimeInterval? {
         if pause != nil { return leftAtPause[rest] }
-        return next(rest).map { max(0, $0.timeIntervalSince(now)) }
+        return next(rest).map { max(0, $0.timeIntervalSince(frozenAt ?? now)) }
     }
 
     /// 1 right after a break, 0 when the next one is due.
@@ -169,8 +183,9 @@ final class Engine {
         let last = now
         now = Date()
         defer { updateMenuTitle() }
+        checkIdle()
         countScreenTime(since: last)
-        guard !asleep, !locked else { return }
+        guard frozenAt == nil else { return }
         if case .until(let date) = pause, now >= date { resume() }
         guard pause == nil else { return }
         tickBreaks()
@@ -320,7 +335,7 @@ final class Engine {
             health = Health()
             uncountedSeconds = 0
         }
-        guard !asleep, !locked, current != .walk else { return }
+        guard frozenAt == nil, current != .walk else { return }
         // A longer gap means the Mac was asleep.
         uncountedSeconds += min(max(0, now.timeIntervalSince(last)), 5)
         if uncountedSeconds >= 60 { saveHealth() }
@@ -337,7 +352,7 @@ final class Engine {
         health.save(to: defaults)
     }
 
-    // MARK: Lock and sleep
+    // MARK: Away from the Mac
 
     private func watchForAbsence() {
         let workspace = NSWorkspace.shared.notificationCenter
@@ -355,27 +370,74 @@ final class Engine {
         }
     }
 
+    /// Notices when nobody has touched the Mac for a while, and when they are back.
+    private func checkIdle() {
+        guard !asleep, !locked else { return }
+        let now = Date()
+        lastActive = max(lastActive, now.addingTimeInterval(-idleTime()))
+        // Looking for calls and video takes a little work, so not on every tick.
+        if now.timeIntervalSince(lastActive) >= 30, now.timeIntervalSince(lastLook) >= 10 {
+            lastLook = now
+            if isEngaged() { lastActive = now }
+        }
+        // Nobody touches the Mac during a break, so that isn't a sign of anything.
+        idle = current == nil && now.timeIntervalSince(lastActive) >= Self.idlePause
+        updateAway()
+    }
+
     func setAway(asleep: Bool? = nil, locked: Bool? = nil) {
         if let asleep { self.asleep = asleep }
         if let locked { self.locked = locked }
-        let away = self.asleep || self.locked
-        guard away != (awaySince != nil) else { return }
+        if self.asleep || self.locked {
+            if screenOffSince == nil { screenOffSince = Date() }
+        } else {
+            idle = false   // waking or unlocking the Mac takes someone
+        }
+        updateAway()
+        if frozenAt == nil {
+            lastActive = Date()
+            tick()
+        }
+    }
+
+    private func updateAway() {
+        let away = asleep || locked || idle
+        guard away != (frozenAt != nil) else { return }
         log(away ? "away" : "back")
         if away {
-            awaySince = Date()
+            frozenAt = Date()
+            awayFrom = lastActive
             hud.hideAll()
             // A walk carries on: the screen often sleeps or gets locked while you are up.
-            if current == .eyes { closeBreak() }
-            return
+            if current == .eyes {
+                closeBreak()
+                restart(.eyes)
+            }
+        } else {
+            comeBack()
         }
-        let gone = awaySince.map { Date().timeIntervalSince($0) } ?? 0
-        awaySince = nil
-        guard current == nil, pause == nil else { return tick() }
-        // Time away from the screen rests your eyes, and enough of it stands in for a walk.
-        restart(.eyes)
-        restartPosture()
-        if gone >= duration(.walk) { restart(.walk) } else { nextWalk = nextWalk?.addingTimeInterval(gone) }
-        tick()
+    }
+
+    /// Time away from the screen rests your eyes, and enough of it stands in for a walk.
+    /// After a short absence the timers carry on where they were.
+    private func comeBack() {
+        let now = Date()
+        let frozen = frozenAt.map { now.timeIntervalSince($0) } ?? 0
+        let screenOff = screenOffSince.map { now.timeIntervalSince($0) } ?? 0
+        let handsOff = now.timeIntervalSince(awayFrom)
+        frozenAt = nil
+        screenOffSince = nil
+        guard current == nil, pause == nil else { return }
+
+        let rested = screenOff >= minute || handsOff >= Self.idleReset
+        let walked = screenOff >= max(minute, duration(.walk)) || handsOff >= max(Self.idleReset, duration(.walk))
+        if rested { restart(.eyes) } else { nextEyes = nextEyes?.addingTimeInterval(frozen) }
+        if walked { restart(.walk) } else { nextWalk = nextWalk?.addingTimeInterval(frozen) }
+        if rested || settings.postureMode == .clock {
+            restartPosture()
+        } else {
+            nextPosture = nextPosture?.addingTimeInterval(frozen)
+        }
     }
 
     private func log(_ message: String) {
